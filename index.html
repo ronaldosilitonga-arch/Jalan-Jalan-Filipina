@@ -301,7 +301,7 @@ dialog::backdrop{background:rgba(7,23,21,.84)}
         <label><span data-i="search">Cari video</span><input id="search" type="search" placeholder="Baguio, Clark, kuliner…" autocomplete="off"></label>
         <label><span data-i="category">Kategori</span><select id="category"></select></label>
         <label><span data-i="format">Format</span><select id="format"><option value="all" data-i="allFormats">Semua format</option><option value="video" data-i="longVideos">Video panjang</option><option value="short">Shorts</option></select></label>
-        <label><span data-i="sort">Urutan</span><select id="sort"><option value="featured" data-i="featured">Pilihan kami</option><option value="latest" data-i="latest">Terbaru (bertanggal)</option><option value="duration" data-i="longest">Durasi terpanjang</option></select></label>
+        <label><span data-i="sort">Urutan</span><select id="sort"><option value="featured" data-i="featured">Terbaru &amp; pilihan</option><option value="latest" data-i="latest">Terbaru (bertanggal)</option><option value="duration" data-i="longest">Durasi terpanjang</option></select></label>
       </div>
       <div class="archive-meta"><span id="results" role="status"></span><button type="button" class="link-button" id="reset" data-i="reset" hidden>Reset filter</button></div>
       <div class="archive-grid" id="archive-grid"></div>
@@ -411,7 +411,7 @@ const copy = {
   allFormats: 'All formats',
   longVideos: 'Full-length videos',
   sort: 'Sort',
-  featured: 'Our picks',
+  featured: 'Latest & our picks',
   latest: 'Newest (dated uploads)',
   longest: 'Longest duration',
   reset: 'Reset filters',
@@ -457,7 +457,8 @@ const categories = {
   budget: ['Budget & sejarah', 'Budget & history'],
   food: ['Kuliner & belanja', 'Food & shopping'],
   family: ['Keluarga & Aruna', 'Family & Aruna'],
-  hobby: ['Hobi, olahraga & musik', 'Hobbies, sports & music']
+  hobby: ['Hobi, olahraga & musik', 'Hobbies, sports & music'],
+  other: ['Lainnya', 'Other']
 };
 const places = {
   clark: ['Clark & Pampanga', 'Clark & Pampanga'],
@@ -488,6 +489,78 @@ function youtubeURL(episode) {
   return episode.type === 'short'
     ? 'https://www.youtube.com/shorts/' + episode.id
     : 'https://www.youtube.com/watch?v=' + episode.id;
+}
+
+const syncDestinations = new Map([
+  ['clark', ['pampanga', 'clark', 'Clark & Pampanga']],
+  ['manila', ['manila', 'manila', 'Metro Manila']],
+  ['baguio', ['baguio', 'baguio', 'Baguio']],
+  ['tagaytay', ['manila', '', 'Tagaytay']],
+  ['zambales', ['pampanga', '', 'Zambales']],
+  ['la-union', ['other', 'launion', 'La Union']]
+]);
+
+function mergeSyncedEpisodes(rows) {
+  if (!Array.isArray(rows)) return false;
+
+  const additions = [];
+  let updated = false;
+  for (const row of rows) {
+    if (typeof row?.id !== 'string' || !/^[\w-]{11}$/.test(row.id)) continue;
+    const date = typeof row.publishedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.publishedAt)
+      ? row.publishedAt : '';
+    const existing = byId.get(row.id);
+    if (existing) {
+      if (date && existing.date !== date) {
+        existing.date = date;
+        updated = true;
+      }
+      continue;
+    }
+
+    const titleId = typeof row.title?.id === 'string' ? row.title.id.trim() : '';
+    const titleEn = typeof row.title?.en === 'string' ? row.title.en.trim() : '';
+    if (!titleId && !titleEn) continue;
+
+    const [category, place, location] = syncDestinations.get(row.destination)
+      || ['other', '', 'Philippines'];
+    const description = typeof row.description === 'string' ? row.description.trim() : '';
+    const episode = {
+      id: row.id,
+      title: [titleId || titleEn, titleEn || titleId],
+      summary: [description, description],
+      category,
+      type: row.format === 'shorts' || row.format === 'short' ? 'short' : 'video',
+      location,
+      places: place ? [place] : [],
+      tags: [],
+      duration: typeof row.duration === 'string' ? row.duration : '',
+      date,
+      notes: [],
+      thumb: 'https://i.ytimg.com/vi/' + row.id + '/hqdefault.jpg'
+    };
+    additions.push(episode);
+    byId.set(episode.id, episode);
+  }
+  additions.sort((a, b) => b.date.localeCompare(a.date));
+  episodes.unshift(...additions);
+  return updated || additions.length > 0;
+}
+
+async function refreshSyncedEpisodes() {
+  if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
+  try {
+    const response = await fetch('./videos.json', { cache: 'no-cache' });
+    if (!response.ok) return;
+    const rows = await response.json();
+    if (!mergeSyncedEpisodes(rows)) return;
+
+    const focused = grid.contains(document.activeElement) ? document.activeElement.dataset.episode : '';
+    renderArchive();
+    if (focused) grid.querySelector('[data-episode="' + focused + '"]')?.focus({preventScroll: true});
+  } catch {
+    // The embedded catalog remains available if the hosted feed is missing or temporarily unavailable.
+  }
 }
 
 function setMenu(open) {
@@ -529,6 +602,7 @@ function makeCard(episode) {
   const photo = element('div', 'archive-media');
   const image = element('img');
   image.src = episode.thumb;
+  if (episode.thumb.startsWith('https:')) image.addEventListener('error', () => image.remove(), {once: true});
   image.alt = '';
   image.loading = 'lazy';
   image.width = 400;
@@ -701,11 +775,7 @@ get('#more').addEventListener('click', () => {
   grid.children[firstNew]?.focus({preventScroll: true});
 });
 setLanguage();
+refreshSyncedEpisodes();
 </script>
-<script>
-    // 1. Reads videos.json
-    // 2. Builds the video & Shorts cards automatically
-    // 3. Makes ID/EN switch, search, filters, and the popup modal work
-  </script>
 </body>
 </html>
